@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+Docs and tests only: a Recipes section in the README (`updated_at` trigger, append-only audit log, soft delete, table and column comments, `pg_trgm` for fuzzy search), each with the SQL it generates and its limits. The recipes live in `tests/fixtures/recipes.ts`; a unit test keeps the README in step with that file, and an integration test applies it with `drizzle-kit migrate` and checks each behaviour. More npm keywords for those tasks. No code or API changes.
+
 ## 0.6.3
 
 Fix: the CLI runs when launched through npm's executable symlink, including `npx drizzle-pg-extras` and npm scripts. Previously those invocations could exit successfully without running the command.

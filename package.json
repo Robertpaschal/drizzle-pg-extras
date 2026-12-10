@@ -23,7 +23,15 @@
     "partitions",
     "partitioning",
     "timescaledb",
-    "hypertable"
+    "hypertable",
+    "updated-at",
+    "updated_at",
+    "audit-log",
+    "soft-delete",
+    "comments",
+    "pg-trgm",
+    "postgres-extensions",
+    "drizzle-kit"
   ],
   "engines": {
     "node": ">=18"

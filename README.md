@@ -86,6 +86,264 @@ Put the definitions in the same files your `drizzle.config.ts` `schema` already 
 
 Run `drizzle-kit generate` first when a trigger or comment targets a table. The table migration has to land above the trigger migration in the journal. Extensions that a column type depends on (PostGIS, for example) are the opposite: that `CREATE EXTENSION` has to run before the table migration. On a new project, generate the extension migration before the first `drizzle-kit generate`, then add triggers and generate again. This package only appends migrations. It will not insert one in front of a migration you have already committed.
 
+## Recipes
+
+Common jobs, each as schema code and the SQL `drizzle-pg-extras generate` puts in the migration. They all use this import:
+
+```ts
+import { bigserial, index, jsonb, pgTable, serial, text, timestamp } from "drizzle-orm/pg-core";
+import { pgExtension, pgFunction, pgTrigger, updatedAtTrigger, withComment } from "drizzle-pg-extras";
+```
+
+The same code is in [`tests/fixtures/recipes.ts`](tests/fixtures/recipes.ts). A unit test fails if this README and that file drift apart, and an integration test applies the file with `drizzle-kit migrate` on Postgres 16 and checks each behaviour described below.
+
+### Keep `updated_at` current on every update
+
+```ts
+export const posts = pgTable("posts", {
+  id: serial("id").primaryKey(),
+  title: text("title").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const postsUpdatedAt = updatedAtTrigger(posts, posts.updatedAt);
+```
+
+<details>
+<summary>SQL it writes</summary>
+
+```sql
+CREATE OR REPLACE FUNCTION "public"."set_updated_at"()
+RETURNS trigger
+LANGUAGE plpgsql
+VOLATILE
+SECURITY INVOKER
+AS $function$
+BEGIN
+  NEW."updated_at" = now();
+  RETURN NEW;
+END;
+$function$;
+--> statement-breakpoint
+CREATE OR REPLACE TRIGGER "posts_set_updated_at"
+BEFORE UPDATE ON "public"."posts"
+FOR EACH ROW
+EXECUTE FUNCTION "public"."set_updated_at"();
+```
+
+</details>
+
+The trigger runs for every `UPDATE`, including raw SQL and other services, and it overwrites a value the statement sets itself. A bulk `UPDATE` touches `updated_at` on every row it changes.
+
+### Append-only audit log
+
+`posts_audit` writes one `audit_log` row per inserted, updated or deleted `posts` row, with the row before and after as JSON. `audit_log_append_only` rejects `UPDATE`, `DELETE` and `TRUNCATE` on the log itself. To audit another table, add another `pgTrigger` that calls `recordChange`.
+
+```ts
+export const auditLog = pgTable("audit_log", {
+  id: bigserial("id", { mode: "number" }).primaryKey(),
+  tableName: text("table_name").notNull(),
+  operation: text("operation").notNull(),
+  oldRow: jsonb("old_row"),
+  newRow: jsonb("new_row"),
+  at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const recordChange = pgFunction("record_change", {
+  returns: "trigger",
+  language: "plpgsql",
+  body: `BEGIN
+  INSERT INTO audit_log (table_name, operation, old_row, new_row)
+  VALUES (TG_TABLE_NAME, TG_OP,
+    CASE WHEN TG_OP <> 'INSERT' THEN to_jsonb(OLD) END,
+    CASE WHEN TG_OP <> 'DELETE' THEN to_jsonb(NEW) END);
+  RETURN NULL;
+END;`,
+});
+
+export const postsAudit = pgTrigger("posts_audit", {
+  table: posts,
+  timing: "after",
+  events: ["insert", "update", "delete"],
+  function: recordChange,
+});
+
+export const rejectChange = pgFunction("reject_change", {
+  returns: "trigger",
+  language: "plpgsql",
+  body: `BEGIN
+  RAISE EXCEPTION '% is append-only', TG_TABLE_NAME;
+END;`,
+});
+
+export const auditLogAppendOnly = pgTrigger("audit_log_append_only", {
+  table: auditLog,
+  timing: "before",
+  events: ["update", "delete", "truncate"],
+  forEach: "statement",
+  function: rejectChange,
+});
+```
+
+<details>
+<summary>SQL it writes</summary>
+
+```sql
+CREATE OR REPLACE FUNCTION "public"."record_change"()
+RETURNS trigger
+LANGUAGE plpgsql
+VOLATILE
+SECURITY INVOKER
+AS $function$
+BEGIN
+  INSERT INTO audit_log (table_name, operation, old_row, new_row)
+  VALUES (TG_TABLE_NAME, TG_OP,
+    CASE WHEN TG_OP <> 'INSERT' THEN to_jsonb(OLD) END,
+    CASE WHEN TG_OP <> 'DELETE' THEN to_jsonb(NEW) END);
+  RETURN NULL;
+END;
+$function$;
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION "public"."reject_change"()
+RETURNS trigger
+LANGUAGE plpgsql
+VOLATILE
+SECURITY INVOKER
+AS $function$
+BEGIN
+  RAISE EXCEPTION '% is append-only', TG_TABLE_NAME;
+END;
+$function$;
+--> statement-breakpoint
+CREATE OR REPLACE TRIGGER "audit_log_append_only"
+BEFORE UPDATE OR DELETE OR TRUNCATE ON "public"."audit_log"
+FOR EACH STATEMENT
+EXECUTE FUNCTION "public"."reject_change"();
+--> statement-breakpoint
+CREATE OR REPLACE TRIGGER "posts_audit"
+AFTER INSERT OR UPDATE OR DELETE ON "public"."posts"
+FOR EACH ROW
+EXECUTE FUNCTION "public"."record_change"();
+```
+
+</details>
+
+- The audit row is written in the same transaction as the change. A rolled-back change leaves no audit row.
+- `TRUNCATE posts` is not logged. Row triggers do not fire on `TRUNCATE`.
+- The function runs as the caller (`SECURITY INVOKER`), so the role that writes `posts` needs `INSERT` on `audit_log`.
+- Append-only holds against ordinary queries. A role that can run DDL can still disable or drop the trigger.
+
+### Turn `DELETE` into a soft delete
+
+```ts
+export const documents = pgTable("documents", {
+  id: serial("id").primaryKey(),
+  body: text("body").notNull(),
+  deletedAt: timestamp("deleted_at", { withTimezone: true }),
+});
+
+export const softDelete = pgFunction("soft_delete", {
+  returns: "trigger",
+  language: "plpgsql",
+  body: `BEGIN
+  EXECUTE format('UPDATE %I.%I SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL',
+    TG_TABLE_SCHEMA, TG_TABLE_NAME)
+  USING OLD.id;
+  RETURN NULL;
+END;`,
+});
+
+export const documentsSoftDelete = pgTrigger("documents_soft_delete", {
+  table: documents,
+  timing: "before",
+  events: ["delete"],
+  function: softDelete,
+});
+```
+
+<details>
+<summary>SQL it writes</summary>
+
+```sql
+CREATE OR REPLACE FUNCTION "public"."soft_delete"()
+RETURNS trigger
+LANGUAGE plpgsql
+VOLATILE
+SECURITY INVOKER
+AS $function$
+BEGIN
+  EXECUTE format('UPDATE %I.%I SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL',
+    TG_TABLE_SCHEMA, TG_TABLE_NAME)
+  USING OLD.id;
+  RETURN NULL;
+END;
+$function$;
+--> statement-breakpoint
+CREATE OR REPLACE TRIGGER "documents_soft_delete"
+BEFORE DELETE ON "public"."documents"
+FOR EACH ROW
+EXECUTE FUNCTION "public"."soft_delete"();
+```
+
+</details>
+
+`DELETE FROM documents` sets `deleted_at` and keeps the row. Deleting a row that is already soft-deleted changes nothing.
+
+- Postgres reports 0 rows deleted, so `db.delete(documents).returning()` returns `[]`.
+- The table needs an `id` primary key and a `deleted_at` column. The function looks them up by name.
+- Reads still see soft-deleted rows. Filter on `deleted_at IS NULL` in your queries or a view.
+- Do not use it on a table that a parent reaches with `ON DELETE CASCADE`. On Postgres 16 the cascaded delete is skipped without an error, the parent row is deleted, and the child row is left pointing at it.
+- To really delete a row, disable the trigger in a migration you write (`ALTER TABLE documents DISABLE TRIGGER documents_soft_delete`).
+
+### Comment a table and its columns
+
+```ts
+export const customers = withComment(pgTable("customers", {
+  id: serial("id").primaryKey(),
+  email: withComment(text("email").notNull(), "Login email. Unique per workspace."),
+  stripeId: withComment(text("stripe_id"), "Stripe customer id, null until first checkout"),
+}), "One row per paying account");
+```
+
+<details>
+<summary>SQL it writes</summary>
+
+```sql
+COMMENT ON COLUMN "public"."customers"."email" IS 'Login email. Unique per workspace.';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."customers"."stripe_id" IS 'Stripe customer id, null until first checkout';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."customers" IS 'One row per paying account';
+```
+
+</details>
+
+The comments show up in `psql` (`\d+ customers`), `pg_dump`, and any tool that reads `pg_description`. `withComment` returns the same table, so queries are unchanged.
+
+### Enable an extension (pg_trgm for fuzzy search)
+
+```ts
+export const pgTrgm = pgExtension("pg_trgm");
+
+export const products = pgTable("products", {
+  id: serial("id").primaryKey(),
+  name: text("name").notNull(),
+}, (t) => [
+  index("products_name_trgm_idx").using("gin", t.name.op("gin_trgm_ops")),
+]);
+```
+
+<details>
+<summary>SQL it writes</summary>
+
+```sql
+CREATE EXTENSION IF NOT EXISTS "pg_trgm";
+```
+
+</details>
+
+The GIN index needs `pg_trgm` before drizzle-kit's `CREATE INDEX` runs, so the extension migration has to come first. On a new project, export only `pgTrgm`, run `drizzle-pg-extras generate`, then add the table and run `drizzle-kit generate`. On an existing project, run `drizzle-pg-extras generate` for the extension before `drizzle-kit generate` for the index. The extension has to be available on the server (`pg_trgm` ships with the standard contrib modules) and the migration role needs `CREATE` on the database. Then `WHERE name % 'widgit'` finds `widget`.
+
 ## What gets written
 
 For the stable drizzle-kit 0.31 layout:
@@ -460,7 +718,7 @@ npm run typecheck
 npm run lint
 ```
 
-Unit tests cover SQL generation and the snapshot diff, including comments, trigger rules, partition bounds, and hypertable SQL. `POSTGRES_URL` points the Postgres integration tests at a real server. One runs `drizzle-kit migrate`, checks that the trigger fires, and that comments on the table, column, enum, view, function, trigger, index, constraint, and extension exist. Another checks a deferred constraint trigger, transition tables, `INSTEAD OF` on a view, `UPDATE OF` / `WHEN`, and `DISABLE TRIGGER`. The partition test checks range, list, and hash routing, attach, the empty-table guard, and the down file. `TIMESCALE_URL` points the Timescale test at a server with the extension. It checks `create_hypertable`, compression, both policies, a second generate that changes the chunk interval, the down file, and that `drizzle-kit generate` reports no schema changes. CI keeps the Postgres 16 job as it was and runs the Timescale test in a separate job on `timescale/timescaledb:latest-pg16`.
+Unit tests cover SQL generation and the snapshot diff, including comments, trigger rules, partition bounds, and hypertable SQL. `POSTGRES_URL` points the Postgres integration tests at a real server. One runs `drizzle-kit migrate`, checks that the trigger fires, and that comments on the table, column, enum, view, function, trigger, index, constraint, and extension exist. Another checks a deferred constraint trigger, transition tables, `INSTEAD OF` on a view, `UPDATE OF` / `WHEN`, and `DISABLE TRIGGER`. The partition test checks range, list, and hash routing, attach, the empty-table guard, and the down file. `TIMESCALE_URL` points the Timescale test at a server with the extension. It checks `create_hypertable`, compression, both policies, a second generate that changes the chunk interval, the down file, and that `drizzle-kit generate` reports no schema changes. The recipes test applies `tests/fixtures/recipes.ts` in the order the [Recipes](#recipes) section gives and checks each behaviour it describes, and a unit test fails if the README's recipe code or SQL no longer matches that file. CI keeps the Postgres 16 job as it was and runs the Timescale test in a separate job on `timescale/timescaledb:latest-pg16`.
 
 ## License
 
