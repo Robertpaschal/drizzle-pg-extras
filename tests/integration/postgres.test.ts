@@ -87,13 +87,13 @@ export default defineConfig({
       const inserted = await client.query<{ id: number }>("INSERT INTO users (email) VALUES ('a@a.com') RETURNING id");
       const id = inserted.rows[0]!.id;
       const same = await client.query<{ updated_at: Date }>(
-        "UPDATE users SET email = 'a@a.com', updated_at = '2000-01-01' WHERE id = $1 RETURNING updated_at",
+        "UPDATE users SET email = 'a@a.com', updated_at = '2000-01-01T00:00:00Z' WHERE id = $1 RETURNING updated_at",
         [id],
       );
       expect(same.rows[0]!.updated_at.getUTCFullYear()).toBe(2000);
 
       const changed = await client.query<{ updated_at: Date }>(
-        "UPDATE users SET email = 'b@b.com', updated_at = '2000-01-01' WHERE id = $1 RETURNING updated_at",
+        "UPDATE users SET email = 'b@b.com', updated_at = '2000-01-01T00:00:00Z' WHERE id = $1 RETURNING updated_at",
         [id],
       );
       expect(changed.rows[0]!.updated_at.getUTCFullYear()).toBeGreaterThan(2000);
