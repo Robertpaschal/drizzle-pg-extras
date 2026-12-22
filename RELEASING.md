@@ -22,8 +22,9 @@ revoke any granular publish token used before.
 
 ## Cutting a release
 
-1. Bump `version` in `package.json` and add the `CHANGELOG.md` entry, then
-   merge to `main` with CI green.
+1. Bump `version` in `package.json` and `VERSION` in `src/version.ts` to the
+   same value (generated migration headers print `VERSION`), add the
+   `CHANGELOG.md` entry, then merge to `main` with CI green.
 2. Tag the merge commit and push the tag:
 
    ```sh
