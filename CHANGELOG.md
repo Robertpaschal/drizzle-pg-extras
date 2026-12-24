@@ -5,6 +5,7 @@
 No library code or API changes.
 
 - Docs: a Recipes section in the README (`updated_at` trigger, append-only audit log, soft delete, table and column comments, `pg_trgm` for fuzzy search), each with the SQL it generates and its limits. The recipes live in `tests/fixtures/recipes.ts`; a unit test keeps the README in step with that file, and an integration test applies it with `drizzle-kit migrate` and checks each behaviour. More npm keywords for those tasks ([#13](https://github.com/Robertpaschal/drizzle-pg-extras/pull/13)).
+- Docs: the README's first example now shows the migration SQL `drizzle-pg-extras generate` writes for it. The schema lives in `tests/fixtures/example.ts` and a unit test fails if the README's code or SQL drift from it.
 - Tests: the updated-at integration test no longer fails on a Postgres server east of UTC ([#12](https://github.com/Robertpaschal/drizzle-pg-extras/pull/12)).
 - Releases are published from GitHub Actions with npm trusted publishing and provenance ([#11](https://github.com/Robertpaschal/drizzle-pg-extras/pull/11)).
 
