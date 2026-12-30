@@ -4,6 +4,7 @@
   "description": "Declare Postgres functions, triggers, extensions, partitioned tables, comments, and TimescaleDB hypertables next to a Drizzle schema and generate SQL migrations.",
   "type": "module",
   "license": "MIT",
+  "author": "Robert Nnamani (https://heypascal.me)",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Robertpaschal/drizzle-pg-extras.git"
