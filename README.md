@@ -723,3 +723,5 @@ Unit tests cover SQL generation and the snapshot diff, including comments, trigg
 ## License
 
 MIT
+
+Made by Robert Nnamani, [heypascal.me](https://heypascal.me)
