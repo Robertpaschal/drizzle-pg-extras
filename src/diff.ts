@@ -170,7 +170,7 @@ function statementsBetween(from: Snapshot, to: Snapshot, skipDroppedTables: bool
 function pushTriggerBody(statements: string[], trigger: TriggerSnapshot, dropFirst: boolean): void {
   if (dropFirst) statements.push(dropTriggerSql(trigger));
   statements.push(createTriggerSql(trigger));
-  if (trigger.enabled === false) statements.push(alterTriggerEnabledSql(trigger));
+  if (trigger.enabled !== true) statements.push(alterTriggerEnabledSql(trigger));
 }
 
 function emitComments(

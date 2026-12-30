@@ -1,6 +1,6 @@
 {
   "name": "drizzle-pg-extras",
-  "version": "0.6.4",
+  "version": "0.7.0",
   "description": "Declare Postgres functions, triggers, extensions, partitioned tables, comments, and TimescaleDB hypertables next to a Drizzle schema and generate SQL migrations.",
   "type": "module",
   "license": "MIT",
@@ -78,7 +78,7 @@
     }
   },
   "dependencies": {
-    "jiti": "^2.6.1"
+    "jiti": "^2.7.0"
   },
   "devDependencies": {
     "@types/node": "^22.19.1",

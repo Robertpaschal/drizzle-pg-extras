@@ -41,6 +41,7 @@ import {
   type PgPartition,
   type PgTrigger,
   type TriggerArg,
+  type TriggerEnabled,
   type TriggerInitially,
 } from "./defs.js";
 import { PgExtrasError } from "./errors.js";
@@ -88,7 +89,7 @@ export type TriggerSnapshot = {
   fromTable: string | null;
   oldTable: string | null;
   newTable: string | null;
-  enabled: boolean;
+  enabled: TriggerEnabled;
 };
 
 export type ExtensionSnapshot = {
@@ -285,22 +286,29 @@ export function snapshotExtras(extras: PgExtras, options?: { casing?: Casing }):
       }
     }
     const snap = snapshotTrigger(trigger, casing, nameOf, fnByObject, owned);
-    triggers.push(snap);
     triggerByObject.set(trigger, snap);
+    // The same trigger arrives twice when an index file re-exports the file that declares it.
+    const existing = triggers.find((item) => item.id === snap.id);
+    if (!existing) triggers.push(snap);
+    else if (JSON.stringify(existing) !== JSON.stringify(snap)) {
+      throw new PgExtrasError(`trigger "${snap.name}" is declared more than once on ${snap.schema}.${snap.table} with different definitions`);
+    }
   }
 
   const extensions: ExtensionSnapshot[] = [];
   for (const ext of extras.extensions) {
-    if (extensions.some((item) => item.id === ext.name)) {
-      throw new PgExtrasError(`extension "${ext.name}" is declared more than once`);
-    }
-    extensions.push({
+    const snap: ExtensionSnapshot = {
       id: ext.name,
       name: ext.name,
       schema: ext.schema,
       version: ext.version,
       cascade: ext.cascade,
-    });
+    };
+    const existing = extensions.find((item) => item.id === snap.id);
+    if (!existing) extensions.push(snap);
+    else if (JSON.stringify(existing) !== JSON.stringify(snap)) {
+      throw new PgExtrasError(`extension "${ext.name}" is declared more than once with different options`);
+    }
   }
 
   const comments: CommentSnapshot[] = [];
@@ -380,14 +388,6 @@ export function snapshotExtras(extras: PgExtras, options?: { casing?: Casing }):
   partitions.sort((a, b) => a.id.localeCompare(b.id));
   detaches.sort((a, b) => a.id.localeCompare(b.id));
   hypertables.sort((a, b) => a.id.localeCompare(b.id));
-
-  const triggerIds = new Set<string>();
-  for (const trigger of triggers) {
-    if (triggerIds.has(trigger.id)) {
-      throw new PgExtrasError(`trigger "${trigger.name}" is declared more than once on ${trigger.schema}.${trigger.table}`);
-    }
-    triggerIds.add(trigger.id);
-  }
 
   return {
     version: 1,
@@ -712,7 +712,7 @@ function normalizeTrigger(value: unknown): TriggerSnapshot {
     fromTable: typeof raw.fromTable === "string" ? raw.fromTable : null,
     oldTable: typeof raw.oldTable === "string" ? raw.oldTable : null,
     newTable: typeof raw.newTable === "string" ? raw.newTable : null,
-    enabled: raw.enabled === false ? false : true,
+    enabled: raw.enabled === false || raw.enabled === "always" || raw.enabled === "replica" ? raw.enabled : true,
   };
 }
 
@@ -928,7 +928,9 @@ function columnCommentFrom(
     return id.schema === identity.schema && id.name === identity.name;
   });
   if (knownTable) {
-    assertColumnOfTable(knownTable, column);
+    // Another schema file may hold its own copy of the table, so its columns match by name.
+    const sameName = Object.values(getTableColumns(knownTable)).some((item) => nameOf(item) === dbName);
+    if (!sameName) assertColumnOfTable(knownTable, column);
     return columnComment(identity.schema, identity.name, dbName, text);
   }
   const view = extras.views.find((item) => viewIdentity(item).name === identity.name);

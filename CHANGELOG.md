@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.0
+
+Move a project that already has triggers.
+
+- `drizzle-pg-extras pull` reads functions, triggers, and comments from an existing database, writes them as declarations next to your schema, and records them in `_pg-extras.json`, so there is no migration to run. The database is only read. Anything it cannot import is listed with the reason, and stays in the database and in your existing migrations. See [Move an existing project](README.md#move-an-existing-project).
+- `enabled: "always"` and `enabled: "replica"` emit `ENABLE ALWAYS TRIGGER` and `ENABLE REPLICA TRIGGER`.
+- Fix: a schema folder whose `index.ts` re-exports the other files no longer fails on drizzle 0.x with `trigger "..." is declared more than once`. Two different definitions of one trigger or extension are still an error.
+- Fix: `commentOn(users.email, ...)` works when `users` is declared in another schema file. Before, it failed with `column "email" does not belong to table "users"`.
+- Fix: a trigger can pass `args` to a function that declares none, which is how `TG_ARGV` works. Before, that was rejected.
+- Fix: schema files can import through `paths` from `tsconfig.json`, such as `@/lib/roles`, as they can with drizzle-kit. Before, the CLI failed with `Cannot find module`.
+- `_pg-extras.json` from earlier versions still loads.
+
 ## 0.6.4
 
 No library code or API changes.

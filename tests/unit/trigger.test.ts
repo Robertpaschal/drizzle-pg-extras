@@ -10,6 +10,8 @@ import {
   renderIdempotent,
   snapshotExtras,
   withComment,
+  type PgFunctionArg,
+  type TriggerEnabled,
   type TriggerSnapshot,
 } from "../../src/index.js";
 
@@ -154,7 +156,7 @@ describe("trigger sql", () => {
   it("enables with ALTER TABLE and disables again after CREATE OR REPLACE", () => {
     const users = usersTable();
     const fn = touchFn();
-    const enabled = (on: boolean, when = "true") => pgTrigger("users_guard", {
+    const enabled = (on: TriggerEnabled, when = "true") => pgTrigger("users_guard", {
       table: users,
       timing: "before",
       events: ["update"],
@@ -174,8 +176,30 @@ describe("trigger sql", () => {
     expect(stayedOff.some((statement) => statement.startsWith("DROP TRIGGER"))).toBe(false);
     expect(stayedOff.some((statement) => statement.startsWith("CREATE OR REPLACE TRIGGER"))).toBe(true);
     expect(stayedOff.at(-1)).toBe('ALTER TABLE "public"."users" DISABLE TRIGGER "users_guard";');
+    expect(diffSnapshots(extras(enabled(true)), extras(enabled("always"))).up).toEqual([
+      'ALTER TABLE "public"."users" ENABLE ALWAYS TRIGGER "users_guard";',
+    ]);
+    expect(diffSnapshots(extras(enabled("always")), extras(enabled("replica", "false"))).up.at(-1)).toBe(
+      'ALTER TABLE "public"."users" ENABLE REPLICA TRIGGER "users_guard";',
+    );
+    expect(parseSnapshot(JSON.parse(JSON.stringify(extras(enabled("always"))))).triggers[0]?.enabled).toBe("always");
+    expect(() => enabled("sometimes" as TriggerEnabled)).toThrow(/enabled must be a boolean, "always", or "replica"/);
     const turnedOn = diffSnapshots(extras(enabled(false, "true")), extras(enabled(true, "false"))).up;
     expect(turnedOn.some((statement) => statement.includes("ENABLE TRIGGER") || statement.includes("DISABLE TRIGGER"))).toBe(false);
+  });
+
+  it("passes arguments to a function that declares none, and checks the count when it declares some", () => {
+    const users = usersTable();
+    const call = (args: PgFunctionArg[], values: (string | number)[]) => {
+      const fn = pgFunction("touch", { returns: "trigger", args, body: "BEGIN RETURN NEW; END;" });
+      return snapshotExtras(defineExtras({
+        functions: [fn],
+        triggers: [pgTrigger("users_touch", { table: users, timing: "before", events: ["update"], function: fn, args: values })],
+        tables: [users],
+      })).triggers[0]?.functionArgsSql;
+    };
+    expect(call([], ["a", 2])).toEqual(["'a'", "2"]);
+    expect(() => call([{ name: "a", type: "text" }], [])).toThrow(/has 1 argument\(s\), but the trigger passes 0/);
   });
 
   it("keeps a v0.3 trigger snapshot and its comment stable", () => {

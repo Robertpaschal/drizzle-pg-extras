@@ -44,6 +44,7 @@ export {
   type TriggerArg,
   type TriggerConstraint,
   type TriggerReferencing,
+  type TriggerEnabled,
   type TriggerInitially,
   type TriggerRelation,
   type RowRefs,
