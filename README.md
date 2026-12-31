@@ -39,6 +39,33 @@ export const touchUsers = updatedAtTrigger(users, users.updatedAt);
 drizzle-kit generate && drizzle-pg-extras generate && drizzle-kit migrate
 ```
 
+`drizzle-pg-extras generate` writes this migration for that schema, after a header line naming the package version. `drizzle-kit generate` still writes the `CREATE TABLE`.
+
+```sql
+CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION "public"."set_updated_at"()
+RETURNS trigger
+LANGUAGE plpgsql
+VOLATILE
+SECURITY INVOKER
+AS $function$
+BEGIN
+  NEW."updated_at" = now();
+  RETURN NEW;
+END;
+$function$;
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."users"."email" IS 'Login email';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."users" IS 'Application users';
+--> statement-breakpoint
+CREATE OR REPLACE TRIGGER "users_set_updated_at"
+BEFORE UPDATE ON "public"."users"
+FOR EACH ROW
+EXECUTE FUNCTION "public"."set_updated_at"();
+```
+
 `updatedAtTrigger` is the case from issue #843: a `BEFORE UPDATE` trigger that sets the column to `now()` for every update, including ones that never go through Drizzle. A hand-written function looks like this:
 
 ```ts

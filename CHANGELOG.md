@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Docs: the README's first example now shows the migration SQL `drizzle-pg-extras generate` writes for it. The schema lives in `tests/fixtures/example.ts` and a unit test fails if the README's code or SQL drift from it ([#15](https://github.com/Robertpaschal/drizzle-pg-extras/pull/15)).
+
 ## 0.7.0
 
 Move a project that already has triggers.
