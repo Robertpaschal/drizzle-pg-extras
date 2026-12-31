@@ -1,5 +1,6 @@
 import { PgExtrasError } from "./errors.js";
 import { dollarQuote, qualify, quoteIdent, quoteLiteral } from "./quote.js";
+import { triggerEnabledAction } from "./defs.js";
 import type { CommentSnapshot, ExtensionSnapshot, FunctionSnapshot, TriggerSnapshot } from "./snapshot.js";
 
 export function createFunctionSql(fn: FunctionSnapshot): string {
@@ -68,8 +69,7 @@ export function dropTriggerSql(trigger: TriggerSnapshot): string {
 }
 
 export function alterTriggerEnabledSql(trigger: TriggerSnapshot): string {
-  const action = trigger.enabled === false ? "DISABLE" : "ENABLE";
-  return `ALTER TABLE ${qualify(trigger.schema, trigger.table)} ${action} TRIGGER ${quoteIdent(trigger.name)};`;
+  return `ALTER TABLE ${qualify(trigger.schema, trigger.table)} ${triggerEnabledAction(trigger.enabled)} TRIGGER ${quoteIdent(trigger.name)};`;
 }
 
 export function createExtensionSql(ext: ExtensionSnapshot): string {
