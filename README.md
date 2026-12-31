@@ -97,7 +97,7 @@ npm install drizzle-pg-extras
 
 Peer dependency: `drizzle-orm` `>=0.36.4`, including 1.0 (tested with 0.45 and `1.0.0-rc.5`). `drizzle-kit` `>=0.31.0` or 1.0 is optional and only needed to apply migrations. Node.js 18 or newer.
 
-Put the definitions in the same files your `drizzle.config.ts` `schema` already points at, and export them. The CLI reads that config (dialect, schema, `out`, `casing`, `breakpoints`, `migrations.prefix`).
+Put the definitions in the same files your `drizzle.config.ts` `schema` already points at, and export them. The CLI reads that config (dialect, schema, `out`, `casing`, `breakpoints`, `migrations.prefix`, and for `pull` also `schemaFilter` and `dbCredentials`). `paths` from your `tsconfig.json` work in schema files.
 
 ```json
 {
@@ -112,6 +112,49 @@ Put the definitions in the same files your `drizzle.config.ts` `schema` already 
 `drizzle-pg-extras check` exits 1 when a definition changed and no migration was written. Use it in CI.
 
 Run `drizzle-kit generate` first when a trigger or comment targets a table. The table migration has to land above the trigger migration in the journal. Extensions that a column type depends on (PostGIS, for example) are the opposite: that `CREATE EXTENSION` has to run before the table migration. On a new project, generate the extension migration before the first `drizzle-kit generate`, then add triggers and generate again. This package only appends migrations. It will not insert one in front of a migration you have already committed.
+
+Already have triggers in hand-written migrations? See [Move an existing project](#move-an-existing-project).
+
+## Move an existing project
+
+`drizzle-pg-extras pull` reads the functions, triggers, and comments that are already in your database and writes them as declarations, so you don't retype them. There is no migration to run afterwards.
+
+1. Apply every migration to a database, and point `dbCredentials` in `drizzle.config.ts` at it (or pass `--url`). `pull` connects with the `pg` or `postgres` package your project already has. It reads in one read-only transaction and changes nothing in the database.
+2. Run `drizzle-pg-extras pull`. It writes `pg-extras.ts` next to your schema, or the path you give with `--file`, and records the definitions in `_pg-extras.json`. It never overwrites a file. If `schema` in your config names single files, `pull` prints the entry to add first, because `generate` would not see the new file.
+3. Read the output. Everything it did not import is listed with the reason.
+4. Run `drizzle-pg-extras check`. It reports that nothing changed. Commit the two files.
+
+From then on, edit the declarations and run `generate` as usual. Keep the old migrations: they still create these objects on a new database.
+
+```ts
+// src/db/pg-extras.ts, as pull writes it
+import { pgFunction, pgTrigger } from "drizzle-pg-extras";
+import { users } from "./schema";
+
+export const setUpdatedAt = pgFunction("set_updated_at", {
+  returns: "trigger",
+  body: `BEGIN
+  NEW.updated_at = now();
+  RETURN NEW;
+END;`,
+});
+
+export const usersSetUpdatedAt = pgTrigger("users_set_updated_at", {
+  table: users,
+  timing: "before",
+  events: ["update"],
+  function: setUpdatedAt,
+});
+```
+
+What it does not import stays in the database and in your existing migrations, and later `generate` runs leave it alone:
+
+- Functions that `pgFunction` cannot declare: procedures, aggregates, languages other than `plpgsql` and `sql`, `RETURNS TABLE`, `OUT` / `INOUT` / `VARIADIC` arguments, SQL-standard bodies (`RETURN` or `BEGIN ATOMIC`), `PARALLEL SAFE`, `LEAKPROOF`, a custom `COST` or `ROWS`, and `SET` for anything but `search_path`. A trigger that calls one is still imported and names it: `function: { name: "audit_row" }`.
+- Comments on indexes, constraints, and view columns, and comments on tables your Drizzle schema does not export.
+- Extensions, partitioned tables, and event triggers. `pull` names the ones it finds.
+- Schemas outside `schemaFilter`, which defaults to `public`. `pull` names the ones that hold functions or triggers. On Supabase, a trigger on `auth.users` is one of these.
+
+A trigger on a table that is not in your Drizzle schema is imported with `table: { name, schema }`.
 
 ## Recipes
 
@@ -423,7 +466,7 @@ console.log(renderIdempotent(extras));
 | Export | Role |
 | --- | --- |
 | `pgFunction(name, config)` | `plpgsql` or `sql`. Args are `IN` only. `returns` is a SQL type string or a Drizzle column (`users.id`). `searchPath: []` emits `SET search_path TO ''`. |
-| `pgTrigger(name, config)` | Table, `pgView()`, or `{ name, schema }`. `columns` is `UPDATE OF`. `when` is SQL or `({ OLD, NEW }) => sql\`…\``. `constraint`, `referencing`, and `enabled: false` are in [Triggers](#triggers). |
+| `pgTrigger(name, config)` | Table, `pgView()`, or `{ name, schema }`. `columns` is `UPDATE OF`. `when` is SQL or `({ OLD, NEW }) => sql\`…\``. `constraint`, `referencing`, and `enabled` are in [Triggers](#triggers). |
 | `updatedAtTrigger(table, column)` | `BEFORE UPDATE` trigger. `column` must be `date`, `time`, or `timestamp`. Tables that share a database column name share one function, `set_<column>`. |
 | `pgExtension(name, { schema, version, cascade })` | `CREATE EXTENSION IF NOT EXISTS`, optionally `WITH SCHEMA` and `VERSION`. |
 | `withComment(target, text)` | Table, column builder, enum, finished view or materialized view, `pgFunction`, trigger, extension, or an index / `unique` / `check` / `primaryKey` / `foreignKey` builder. Returns the same object. Does not change Drizzle's SQL. |
@@ -528,7 +571,7 @@ export const profilesGuard = pgTrigger("profiles_guard", {
 
 `referencing` is `REFERENCING OLD TABLE AS ... NEW TABLE AS ...`. The names are quoted identifiers. The trigger function reads them as tables (`SELECT count(*) FROM inserted`). `oldTable` is the before-image (`UPDATE` or `DELETE`). `newTable` is the after-image (`INSERT` or `UPDATE`). One event only. `FOR EACH ROW` and `FOR EACH STATEMENT` are both valid. The transition table is the whole statement either way.
 
-`enabled: false` appends `ALTER TABLE ... DISABLE TRIGGER`. `enabled: true` after that emits `ENABLE TRIGGER` and leaves the definition in place. `CREATE OR REPLACE` turns a trigger back on, so a body change that stays disabled emits `DISABLE` again.
+`enabled: false` appends `ALTER TABLE ... DISABLE TRIGGER`. `"always"` appends `ENABLE ALWAYS TRIGGER`, which also fires while a logical replication subscriber applies changes, and `"replica"` appends `ENABLE REPLICA TRIGGER`, which fires only then. `enabled: true` after any of these emits `ENABLE TRIGGER` and leaves the definition in place. `CREATE OR REPLACE` turns a trigger back to plain `ENABLE`, so a definition change repeats the statement.
 
 `withComment` on a trigger still emits `COMMENT ON TRIGGER ... ON table`. A normal `CREATE OR REPLACE` keeps that comment. A constraint trigger that is dropped and created gets the comment statement again.
 
@@ -542,7 +585,7 @@ export const profilesGuard = pgTrigger("profiles_guard", {
 - `INSTEAD OF` is a view trigger, `FOR EACH ROW`, without `WHEN`, without `UPDATE OF`, and without `TRUNCATE`.
 - `BEFORE` and `AFTER` on a view are `forEach: "statement"`. Materialized views cannot have triggers.
 - `WHEN` is the text scan above: the words `SELECT` or `EXISTS`, `OLD` or `NEW` on a statement trigger, `OLD` when the events include `INSERT`, and `NEW` when the events include `DELETE`.
-- `ALTER TABLE ... DISABLE TRIGGER` does not work on a view, so `enabled: false` is rejected for views and for `INSTEAD OF`. `ENABLE REPLICA` and `ENABLE ALWAYS` are not emitted.
+- `ALTER TABLE ... DISABLE TRIGGER` does not work on a view, and neither do `ENABLE ALWAYS` and `ENABLE REPLICA`, so anything but `enabled: true` is rejected for views and for `INSTEAD OF`.
 - A `{ name, schema }` relation skips the checks that need a Drizzle table or view. Postgres still rejects a view trigger that was declared as a table.
 - Row-level transition triggers on a partition are rejected by Postgres when the migration runs. Foreign tables are not detected through `{ name, schema }`.
 - A view column is matched by view name and column name. Drizzle's view column alias does not carry the schema, so two views with the same name in different schemas are not told apart.
@@ -697,9 +740,11 @@ The supported path is `drizzle-kit generate`, then `drizzle-pg-extras generate`,
 
 ## Known limitations
 
-`generate` and `check` diff the current declarations against `_pg-extras.json`. They do not read the database catalog. When drizzle-kit drops and recreates a table, Postgres drops the triggers and comments on that table. The snapshot still contains them, and the schema still declares them, so the next `generate` writes nothing for them. Functions are not attached to the table and stay. Partitions and hypertables are the same kind of gap; see [Partition limits](#partition-limits) and [Timescale limits](#timescale-limits).
+`generate` and `check` diff the current declarations against `_pg-extras.json`. They do not read the database catalog. Only `pull` does. When drizzle-kit drops and recreates a table, Postgres drops the triggers and comments on that table. The snapshot still contains them, and the schema still declares them, so the next `generate` writes nothing for them. Functions are not attached to the table and stay. Partitions and hypertables are the same kind of gap; see [Partition limits](#partition-limits) and [Timescale limits](#timescale-limits).
 
 `renderIdempotent(extras)` snapshots the declarations you pass and prints idempotent SQL for them. Functions and ordinary triggers are `CREATE OR REPLACE`. A constraint trigger is `DROP TRIGGER IF EXISTS` plus `CREATE`. `enabled: false` adds `DISABLE TRIGGER`. Comments are `COMMENT ON`. Extensions are `CREATE EXTENSION IF NOT EXISTS`. Partitions are the conversion, create, attach, and detach statements. Hypertables are `create_hypertable` with `if_not_exists`, plus the compression `ALTER TABLE` and policy calls with `if_not_exists` when those are set. It does not drop objects removed from the schema. Run that script once the table exists again. An up file only repeats its own diff, so the latest up file recreates a trigger only when that `CREATE` is in the file.
+
+`pull` adds what is missing from the schema. It does not compare a declaration you already have with the database, and it does not remove one whose object is gone.
 
 ## Compatibility
 
@@ -723,7 +768,7 @@ The supported path is `drizzle-kit generate`, then `drizzle-pg-extras generate`,
 - An index whose key is a SQL expression needs an explicit name before it can be commented. drizzle-kit requires that name too.
 - `updatedAtTrigger`'s generated function has no comment of its own. Comment the trigger, or declare the function with `pgFunction` and comment that.
 - Call `.as()` or `.existing()` before `withComment` on a view, and `.on()` before `withComment` on an index or unique constraint.
-- Pulling the live database back into the snapshot. The diff is against `_pg-extras.json`, not `pg_catalog`. See [Known limitations](#known-limitations).
+- Detecting drift. The diff is against `_pg-extras.json`, not `pg_catalog`. `pull` imports objects that are not declared yet. See [Known limitations](#known-limitations).
 - MySQL, SQLite, and SingleStore.
 - Creating the schema named in `WITH SCHEMA`. The schema has to exist (drizzle-kit can create it).
 - Clearing an extension version pin, or moving an extension back to "no schema clause". Set the new version or schema explicitly. `ALTER EXTENSION … UPDATE` still depends on that extension shipping a downgrade path.
@@ -734,6 +779,7 @@ The supported path is `drizzle-kit generate`, then `drizzle-pg-extras generate`,
 ```text
 drizzle-pg-extras generate [--config drizzle.config.ts] [--name touch_updated_at]
 drizzle-pg-extras check [--config drizzle.config.ts]
+drizzle-pg-extras pull [--config drizzle.config.ts] [--file src/db/pg-extras.ts] [--url postgres://...]
 ```
 
 ## Development
@@ -745,8 +791,10 @@ npm run typecheck
 npm run lint
 ```
 
-Unit tests cover SQL generation and the snapshot diff, including comments, trigger rules, partition bounds, and hypertable SQL. `POSTGRES_URL` points the Postgres integration tests at a real server. One runs `drizzle-kit migrate`, checks that the trigger fires, and that comments on the table, column, enum, view, function, trigger, index, constraint, and extension exist. Another checks a deferred constraint trigger, transition tables, `INSTEAD OF` on a view, `UPDATE OF` / `WHEN`, and `DISABLE TRIGGER`. The partition test checks range, list, and hash routing, attach, the empty-table guard, and the down file. `TIMESCALE_URL` points the Timescale test at a server with the extension. It checks `create_hypertable`, compression, both policies, a second generate that changes the chunk interval, the down file, and that `drizzle-kit generate` reports no schema changes. The recipes test applies `tests/fixtures/recipes.ts` in the order the [Recipes](#recipes) section gives and checks each behaviour it describes, and a unit test fails if the README's recipe code or SQL no longer matches that file. CI keeps the Postgres 16 job as it was and runs the Timescale test in a separate job on `timescale/timescaledb:latest-pg16`.
+Unit tests cover SQL generation and the snapshot diff, including comments, trigger rules, partition bounds, and hypertable SQL. `POSTGRES_URL` points the Postgres integration tests at a real server. One runs `drizzle-kit migrate`, checks that the trigger fires, and that comments on the table, column, enum, view, function, trigger, index, constraint, and extension exist. Another checks a deferred constraint trigger, transition tables, `INSTEAD OF` on a view, `UPDATE OF` / `WHEN`, and `DISABLE TRIGGER`. The pull test imports a hand-written database, checks that `check`, `generate`, and `drizzle-kit generate` have nothing to do, and applies the declarations back to compare them with the originals. The partition test checks range, list, and hash routing, attach, the empty-table guard, and the down file. `TIMESCALE_URL` points the Timescale test at a server with the extension. It checks `create_hypertable`, compression, both policies, a second generate that changes the chunk interval, the down file, and that `drizzle-kit generate` reports no schema changes. The recipes test applies `tests/fixtures/recipes.ts` in the order the [Recipes](#recipes) section gives and checks each behaviour it describes, and a unit test fails if the README's recipe code or SQL no longer matches that file. CI keeps the Postgres 16 job as it was and runs the Timescale test in a separate job on `timescale/timescaledb:latest-pg16`.
 
 ## License
 
 MIT
+
+Made by Robert Nnamani, [heypascal.me](https://heypascal.me)

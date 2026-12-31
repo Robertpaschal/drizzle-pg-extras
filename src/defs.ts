@@ -152,8 +152,8 @@ export type PgTrigger = {
   readonly from: PgTable | { name: string; schema?: string } | null;
   readonly oldTable: string | null;
   readonly newTable: string | null;
-  /** False emits `ALTER TABLE ... DISABLE TRIGGER` after the trigger exists. */
-  readonly enabled: boolean;
+  /** Anything but true emits `ALTER TABLE ... DISABLE | ENABLE ALWAYS | ENABLE REPLICA TRIGGER` after the trigger exists. */
+  readonly enabled: TriggerEnabled;
 };
 
 type WhenInput =
@@ -462,11 +462,14 @@ export function pgFunction(name: string, config: PgFunctionConfig): PgFunction {
   );
 }
 
+/** `"always"` also fires while a replica applies changes, `"replica"` only then. */
+export type TriggerEnabled = boolean | "always" | "replica";
+
 type TriggerOptions = {
   constraint?: boolean | TriggerConstraint;
   referencing?: TriggerReferencing;
-  /** Default true. `false` emits `ALTER TABLE ... DISABLE TRIGGER`. Views cannot be disabled. */
-  enabled?: boolean;
+  /** Default true. `false` emits `ALTER TABLE ... DISABLE TRIGGER`. A trigger on a view is always `true`. */
+  enabled?: TriggerEnabled;
 };
 
 type TableTriggerConfig<TTable extends PgTable> = TriggerOptions & {
@@ -570,7 +573,7 @@ function finishTrigger(
     args?: readonly TriggerArg[];
     constraint?: boolean | TriggerConstraint;
     referencing?: TriggerReferencing;
-    enabled?: boolean;
+    enabled?: TriggerEnabled;
     updatedAt: UpdatedAtSource | null;
   },
 ): PgTrigger {
@@ -644,12 +647,12 @@ function finishTrigger(
     kind: identity.kind,
     constraint: constraint !== null,
   });
-  if (config.enabled !== undefined && typeof config.enabled !== "boolean") {
-    triggerError(label, "enabled must be a boolean");
-  }
   const enabled = config.enabled ?? true;
-  if (!enabled && (identity.kind === "view" || config.timing === "instead of")) {
-    triggerError(label, "Postgres cannot DISABLE TRIGGER on a view");
+  if (typeof enabled !== "boolean" && enabled !== "always" && enabled !== "replica") {
+    triggerError(label, 'enabled must be a boolean, "always", or "replica"');
+  }
+  if (enabled !== true && (identity.kind === "view" || config.timing === "instead of")) {
+    triggerError(label, `Postgres cannot ${triggerEnabledAction(enabled)} TRIGGER on a view`);
   }
   const when = config.when;
   const whenSql = renderWhenInput(label, table, when);
@@ -663,8 +666,9 @@ function finishTrigger(
     if (returns !== "trigger") {
       triggerError(label, `function "${defined.name}" returns ${returns}, not trigger`);
     }
+    // Postgres hands a trigger's arguments to the function through TG_ARGV, so a function that declares none takes any number.
     const argCount = config.args?.length ?? 0;
-    if (defined.args.length !== argCount) {
+    if (defined.args.length > 0 && defined.args.length !== argCount) {
       triggerError(
         label,
         `function "${defined.name}" has ${defined.args.length} argument(s), but the trigger passes ${argCount}`,
@@ -695,6 +699,12 @@ function finishTrigger(
     },
     "trigger",
   );
+}
+
+export function triggerEnabledAction(enabled: TriggerEnabled): string {
+  if (enabled === "always") return "ENABLE ALWAYS";
+  if (enabled === "replica") return "ENABLE REPLICA";
+  return enabled ? "ENABLE" : "DISABLE";
 }
 
 function triggerError(label: string, message: string): never {
